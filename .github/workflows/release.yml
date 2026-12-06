@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Xcode
         uses: maxim-lobanov/setup-xcode@v1
@@ -268,6 +270,22 @@ jobs:
             exit 1
           fi
 
+      - name: Authenticate appcast push
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
+        env:
+          CUE_RELEASE_DEPLOY_KEY: ${{ secrets.CUE_RELEASE_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          eval "$(ssh-agent -s)" >/dev/null
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+          printf '%s\n' "$CUE_RELEASE_DEPLOY_KEY" | ssh-add - >/dev/null
+          echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+          echo "SSH_AGENT_PID=$SSH_AGENT_PID" >> "$GITHUB_ENV"
+          git remote set-url origin "git@github.com:${GITHUB_REPOSITORY}.git"
+
       - name: Commit appcast.xml to main
         if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
         run: |
@@ -287,6 +305,13 @@ jobs:
           git diff --cached --quiet && echo "No changes to commit" && exit 0
           git commit -m "chore: update appcast.xml for ${GITHUB_REF_NAME}"
           git push origin main
+
+      - name: Stop appcast SSH agent
+        if: always()
+        run: |
+          if [ -n "${SSH_AGENT_PID:-}" ]; then
+            ssh-agent -k >/dev/null
+          fi
 
       - name: Create Release
         if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.create_release == 'true'
